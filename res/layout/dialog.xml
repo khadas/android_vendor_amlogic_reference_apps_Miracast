@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:orientation="vertical"
+    android:gravity="center_horizontal"
+    android:background="@color/dlg_bg"
+    android:layout_width="440dp"
+    android:layout_height="230dp">
+    <TextView
+        android:layout_marginTop="19dp"
+        android:text="@string/dlg_title"
+        android:textSize="18sp"
+        android:gravity="center"
+        android:layout_width="match_parent"
+        android:layout_height="39dp"/>
+
+    <Button
+        android:id="@+id/btn_disconnect"
+        android:text="@string/disconnect_sink"
+        android:textSize="18sp"
+        android:gravity="center"
+        android:background="@drawable/dlg_bg"
+        android:layout_width="match_parent"
+        android:layout_height="39dp"/>
+
+    <Button
+        android:id="@+id/btn_play"
+        android:text="@string/play_sink"
+        android:textSize="18sp"
+        android:gravity="center"
+        android:background="@drawable/dlg_bg"
+        android:layout_width="match_parent"
+        android:layout_height="39dp"/>
+
+    <Button
+        android:id="@+id/btn_pause"
+        android:text="@string/pause_sink"
+        android:textSize="18sp"
+        android:gravity="center"
+        android:background="@drawable/dlg_bg"
+        android:layout_width="match_parent"
+        android:layout_height="39dp"/>
+
+    <Button
+        android:id="@+id/btn_cancel"
+        android:text="@string/dlg_cancel"
+        android:textSize="18sp"
+        android:gravity="center"
+        android:background="@drawable/dlg_cancel_bg"
+        android:layout_width="125dp"
+	android:layout_height="30dp"/>
+
+</LinearLayout>
