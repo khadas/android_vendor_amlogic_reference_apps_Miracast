@@ -28,8 +28,7 @@ android_app {
     name: "Miracast",
 
     srcs: ["src/**/*.java"],
-    libs: ["droidlogic.software.core"],
-    uses_libs: ["droidlogic.software.core"],
+    libs: ["droidlogic"],
 
     certificate: "platform",
 
