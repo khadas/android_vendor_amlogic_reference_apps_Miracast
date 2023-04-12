@@ -46,9 +46,7 @@ import android.os.FileObserver;
 import android.os.FileUtils;
 import android.provider.Settings;
 import android.util.Log;
-import android.view.Gravity;
 import android.view.KeyEvent;
-import android.view.LayoutInflater;
 import android.view.Menu;
 import android.view.MenuInflater;
 import android.view.MenuItem;
@@ -60,9 +58,7 @@ import android.view.View;
 import android.view.View.OnClickListener;
 import android.view.Window;
 import android.view.WindowManager;
-import android.widget.Button;
 import android.widget.ImageButton;
-import android.widget.TextView;
 import android.widget.Toast;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
@@ -88,7 +84,7 @@ import java.net.InetAddress;
 import com.droidlogic.app.SystemControlManager;
 import com.droidlogic.miracast.WiFiDirectMainActivity;
 
-public class SinkActivity extends Activity implements View.OnClickListener{
+public class SinkActivity extends Activity {
     public static final String TAG                  = "aml" + SinkActivity.class.getSimpleName();
     public static final String KEY_IP               = "ip";
     public static final String KEY_PORT             = "port";
@@ -115,7 +111,6 @@ public class SinkActivity extends Activity implements View.OnClickListener{
     private static final int CMD_MIRACAST_FINISHVIEW = 1;
     private static final int CMD_MIRACAST_EXIT       = 2;
     private MediaPlayer mMediaPlayer;
-    private AlertDialog alertDialog;
 
     private final BroadcastReceiver mReceiver = new BroadcastReceiver() {
         @Override
@@ -316,18 +311,7 @@ public class SinkActivity extends Activity implements View.OnClickListener{
 
 
     private void exitMiracastDialog() {
-        View inflate = LayoutInflater.from(this).inflate(R.layout.dialog, null);
-        Button btDisconnect = inflate.findViewById(R.id.btn_disconnect);
-        Button btPause = inflate.findViewById(R.id.btn_pause);
-        Button btPlay = inflate.findViewById(R.id.btn_play);
-        Button btCancel = inflate.findViewById(R.id.btn_cancel);
-        btDisconnect.setOnClickListener(SinkActivity.this);
-        btPause.setOnClickListener(SinkActivity.this);
-        btPlay.setOnClickListener(SinkActivity.this);
-        btCancel.setOnClickListener(SinkActivity.this);
-        alertDialog = new AlertDialog.Builder(this).setView(inflate).create();
-        alertDialog.show();
-        /*new AlertDialog.Builder(this).setTitle(R.string.dlg_title)
+        new AlertDialog.Builder(this).setTitle(R.string.dlg_title)
                 .setItems(new String[]{getString(R.string.disconnect_sink), getString(R.string.play_sink), getString(R.string.pause_sink)},
                         new DialogInterface.OnClickListener() {
                             @Override
@@ -366,7 +350,7 @@ public class SinkActivity extends Activity implements View.OnClickListener{
                                 }
                             }
                         })
-                .setNegativeButton("cancel", null).show();*/
+                .setNegativeButton("cancel", null).show();
     }
 
     public void startMiracast(String ip, String port) {
@@ -406,41 +390,6 @@ public class SinkActivity extends Activity implements View.OnClickListener{
 
     private final int CMD_MIRACAST_START = 10;
     private final int CMD_MIRACAST_STOP = 11;
-
-    @Override
-    public void onClick(View view) {
-        switch (view.getId()) {
-            case R.id.btn_disconnect:
-                try {
-                    stopMiracast(true);
-                    finishView();
-                } catch (Exception e) {
-                    e.printStackTrace();
-                }
-                break;
-            case R.id.btn_play:
-                try {
-                    mMediaPlayer.start();
-                    certBtnState = 1;
-                } catch (Exception e) {
-                    e.printStackTrace();
-                }
-                break;
-            case R.id.btn_pause:
-                if (certBtnState != 2) {
-                    try {
-                        mMediaPlayer.pause();
-                        certBtnState = 2;
-                    } catch (Exception e) {
-                        e.printStackTrace();
-                    }
-                }
-                break;
-            case R.id.btn_cancel:
-                alertDialog.cancel();
-                break;
-        }
-    }
 
     class MiracastThread implements Runnable {
         public void run() {
