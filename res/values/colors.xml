@@ -1,9 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="status_bar_color">#FF000000</color>
-    <color name="dlg_transparent">#00000000</color>
     <color name="layout_border_color">#FF111111</color>
-    <color name="dlg_item_choose_bg">#2F2F2F</color>
-    <color name="dlg_bg">#474747</color>
-    <color name="dlg_cancel_choose_bg">#3E82F7</color>
 </resources>
