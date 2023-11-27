@@ -146,7 +146,7 @@ public class WiFiDirectBroadcastReceiver extends BroadcastReceiver {
                                     @Override
                                     public void onMatched(String peerIp) {
                                         Log.d(TAG, "getMatchedIp, onMatched, peerIp= " + peerIp);
-                                        activity.startMiracast(peerIp, mWfdPort);
+                                        activity.startMiracast(peerIp, DEFAULT_PORT);
                                     }
 
                                     @Override
@@ -162,13 +162,8 @@ public class WiFiDirectBroadcastReceiver extends BroadcastReceiver {
                         wfdInfo = device.getWfdInfo();
                         if (wfdInfo != null) {
                             mWfdPort = String.valueOf(wfdInfo.getControlPort());
-                            Log.d(TAG, "mWfdPort:" + mWfdPort);
-                            if (mWfdPort.equals(DEFAULT_PORT)) {
-                                activity.startMiracast(p2pInfo.groupOwnerAddress.getHostAddress(), mWfdPort);
-                            } else {
-                                Log.d(TAG, "use default port");
-                                activity.startMiracast(p2pInfo.groupOwnerAddress.getHostAddress(), DEFAULT_PORT);
-                            }
+                            Log.d(TAG, "use default port");
+                            activity.startMiracast(p2pInfo.groupOwnerAddress.getHostAddress(), DEFAULT_PORT);
                         } else {
                             Log.d(TAG, "wfdInfo is null");
                         }
