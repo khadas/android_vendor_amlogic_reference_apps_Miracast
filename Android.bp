@@ -28,7 +28,6 @@ android_app {
     name: "Miracast",
 
     srcs: ["src/**/*.java"],
-    libs: ["droidlogic"],
 
     certificate: "platform",
 
@@ -44,5 +43,5 @@ android_app {
     },
 
     sdk_version: "system_current",
-    vendor: true,
+    product_specific: true,
 }

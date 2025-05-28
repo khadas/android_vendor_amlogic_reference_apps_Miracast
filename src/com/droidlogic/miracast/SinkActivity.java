@@ -81,7 +81,6 @@ import java.util.Enumeration;
 import java.net.NetworkInterface;
 import java.net.InetAddress;
 
-import com.droidlogic.app.SystemControlManager;
 import com.droidlogic.miracast.WiFiDirectMainActivity;
 
 public class SinkActivity extends Activity {
@@ -103,8 +102,6 @@ public class SinkActivity extends Activity {
     protected Handler mSessionHandler;
 
     private View mRootView;
-
-    private SystemControlManager mSystemControl = SystemControlManager.getInstance();
 
     private int certBtnState                         = 0; // 0: none oper, 1:play, 2:pause
     private boolean mEnterStandby                    = false;
@@ -181,12 +178,13 @@ public class SinkActivity extends Activity {
         PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
         mWakeLock = pm.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK | PowerManager.ON_AFTER_RELEASE, TAG);
         mWakeLock.acquire();
+        /*
         IntentFilter intentFilter = new IntentFilter();
         intentFilter.addAction(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION);
         intentFilter.addAction(Intent.ACTION_SCREEN_ON);
         intentFilter.addAction(Intent.ACTION_SCREEN_OFF);
         registerReceiver(mReceiver, intentFilter);
-
+        */
         mSessionHandler = new Handler() {
             @Override
             public void handleMessage(Message msg) {
@@ -229,6 +227,11 @@ public class SinkActivity extends Activity {
     @Override
     public void onResume() {
         super.onResume();
+        IntentFilter intentFilter = new IntentFilter();
+        intentFilter.addAction(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION);
+        intentFilter.addAction(Intent.ACTION_SCREEN_ON);
+        intentFilter.addAction(Intent.ACTION_SCREEN_OFF);
+        registerReceiver(mReceiver, intentFilter);
         Log.d(TAG, "sink activity onResume");
     }
 
