@@ -16,6 +16,7 @@
 
 package com.droidlogic.miracast;
 
+import java.lang.reflect.Method;
 import android.annotation.TargetApi;
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -46,6 +47,7 @@ import android.os.FileObserver;
 import android.os.FileUtils;
 import android.provider.Settings;
 import android.util.Log;
+import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.Menu;
 import android.view.MenuInflater;
@@ -81,12 +83,18 @@ import java.util.Enumeration;
 import java.net.NetworkInterface;
 import java.net.InetAddress;
 
+import com.droidlogic.miracast.uibc.UibcSocket;
 import com.droidlogic.miracast.WiFiDirectMainActivity;
 
 public class SinkActivity extends Activity {
     public static final String TAG                  = "aml" + SinkActivity.class.getSimpleName();
     public static final String KEY_IP               = "ip";
     public static final String KEY_PORT             = "port";
+    private static final String PROP_UIBC_CFG = "vendor.miracast.uibc.cfg";
+    private static final String PROP_UIBC_ENABLED = "vendor.miracast.uibc.enabled";
+    private static final String PROP_UIBC_USER_SUPPORT = "persist.vendor.miracast.uibc_support";
+    private static final String UIBC_CATEGORY_HIDC = "HIDC";
+    private static final String UIBC_HIDC_MOUSE_USB = "Mouse/USB";
 
     private String strSessionID = null;
     private String strIP = null;
@@ -108,6 +116,21 @@ public class SinkActivity extends Activity {
     private static final int CMD_MIRACAST_FINISHVIEW = 1;
     private static final int CMD_MIRACAST_EXIT       = 2;
     private MediaPlayer mMediaPlayer;
+
+    private Thread mUibcPollingThread;
+    private volatile boolean mUibcPolling = false;
+    private int mVideoWidth = 0;
+    private int mVideoHeight = 0;
+    private volatile String mUibcCategory = "";
+    private volatile String mUibcHidcCaps = "";
+    private volatile String mUibcGenericCaps = "";
+    private volatile boolean mUibcSessionEnabled = false;
+    private volatile int mNegotiatedUibcPort = 0;
+    private String mUibcPhoneIp = null;
+    private int mLastMouseX = 0;
+    private int mLastMouseY = 0;
+    private boolean mHasLastMousePosition = false;
+    private boolean mHidcMousePressed = false;
 
     private final BroadcastReceiver mReceiver = new BroadcastReceiver() {
         @Override
@@ -244,10 +267,10 @@ public class SinkActivity extends Activity {
         String ipAddr = "192.168.43.1";
         try {
             for (Enumeration<NetworkInterface> en = NetworkInterface
-                    .getNetworkInterfaces(); en.hasMoreElements(); ) {
+                    .getNetworkInterfaces(); en.hasMoreElements();) {
                 NetworkInterface intf = en.nextElement();
                 for (Enumeration<InetAddress> enumIpAddr = intf
-                        .getInetAddresses(); enumIpAddr.hasMoreElements(); ) {
+                        .getInetAddresses(); enumIpAddr.hasMoreElements();) {
                     InetAddress inetAddress = enumIpAddr.nextElement();
                     if (!inetAddress.isLoopbackAddress()
                             && !inetAddress.isLinkLocalAddress()
@@ -316,10 +339,11 @@ public class SinkActivity extends Activity {
         super.onConfigurationChanged(config);
     }
 
-
     private void exitMiracastDialog() {
         new AlertDialog.Builder(this).setTitle(R.string.dlg_title)
-                .setItems(new String[]{getString(R.string.disconnect_sink), getString(R.string.play_sink), getString(R.string.pause_sink)},
+                .setItems(
+                        new String[] { getString(R.string.disconnect_sink), getString(R.string.play_sink),
+                                getString(R.string.pause_sink) },
                         new DialogInterface.OnClickListener() {
                             @Override
                             public void onClick(DialogInterface arg0, int arg1) {
@@ -382,6 +406,11 @@ public class SinkActivity extends Activity {
         Log.d(TAG, "stop miracast running:" + mMiracastRunning + ",owner:" + owner);
         if (mMiracastRunning) {
             try {
+                mUibcPolling = false;
+                resetHidcMouseState();
+                clearUibcSessionProperties();
+                UibcSocket.getInstance().disconnect();
+
                 Message msg = Message.obtain();
                 msg.what = CMD_MIRACAST_STOP;
                 if (mMiracastHandler != null)
@@ -410,13 +439,36 @@ public class SinkActivity extends Activity {
                                 Bundle data = msg.getData();
                                 String ip = data.getString(KEY_IP);
                                 String port = data.getString(KEY_PORT);
+
                                 String wfdUrl = "wfd://" + ip + ":" + port;
+                                Log.d(TAG, "Starting MediaPlayer: " + wfdUrl);
+
+                                if (isUibcEnabled()) {
+                                    startUibcPortPolling(ip);
+                                } else {
+                                    Log.i(TAG, "[UIBC] Feature disabled by user property: "
+                                            + PROP_UIBC_USER_SUPPORT);
+                                }
+
                                 mMediaPlayer = new MediaPlayer();
                                 mMediaPlayer.setDataSource(wfdUrl);
+
+                                // Monitor changes in real video stream resolution for proportional
+                                // scaling of UIBC coordinates
+                                mMediaPlayer.setOnVideoSizeChangedListener(new MediaPlayer.OnVideoSizeChangedListener() {
+                                    @Override
+                                    public void onVideoSizeChanged(MediaPlayer mp, int width, int height) {
+                                        mVideoWidth = width;
+                                        mVideoHeight = height;
+                                        Log.d(TAG, "[UIBC] Video size updated to: " + width + "x" + height);
+                                    }
+                                });
+
                                 mMediaPlayer.prepareAsync();
                                 mMediaPlayer.setOnErrorListener(new MediaPlayer.OnErrorListener() {
                                     public boolean onError(MediaPlayer mp, int what, int extra) {
-                                        Log.e(TAG, "Receive a error mp is" + mp + " what is " + what + " extra is " + extra);
+                                        Log.e(TAG, "Receive a error mp is" + mp + " what is " + what + " extra is "
+                                                + extra);
                                         stopMiracast(true);
                                         finishView();
                                         return true;
@@ -459,6 +511,390 @@ public class SinkActivity extends Activity {
         }
     }
 
+    /**
+     * [UIBC-HOOK] Called when AmNuPlayer C++ completes M4 UIBC port negotiation to establish the data channel.
+     * After the AmNuPlayer source code is ready, this can be changed to a direct JNI callback,
+     * replacing the current SystemProperties polling method.
+     */
+    private void onUibcPortReady(String phoneIp, int uibcPort) {
+        Log.d(TAG, "[UIBC] Port negotiated from AmNuPlayer: " + phoneIp + ":" + uibcPort);
+        UibcSocket.getInstance().connect(phoneIp, uibcPort);
+    }
+
+    private void startUibcPortPolling(final String phoneIp) {
+        mUibcPolling = true;
+        mUibcPhoneIp = phoneIp;
+        clearUibcSessionProperties();
+        mUibcPollingThread = new Thread(() -> {
+            String lastSnapshot = "";
+            Log.d(TAG, "[UIBC] Start polling UIBC properties for phone: " + phoneIp);
+            while (mUibcPolling) {
+                String cfg = SystemProperties.get(PROP_UIBC_CFG, "");
+                String enabledStr = SystemProperties.get(PROP_UIBC_ENABLED, "");
+                String snapshot = cfg + "|" + enabledStr;
+                if (!snapshot.equals(lastSnapshot)) {
+                    lastSnapshot = snapshot;
+                    applyUibcNegotiation(phoneIp, cfg, enabledStr);
+                }
+                try {
+                    Thread.sleep(200);
+                } catch (InterruptedException ignored) {
+                }
+            }
+            Log.d(TAG, "[UIBC] Port polling stopped.");
+        });
+        mUibcPollingThread.setDaemon(true);
+        mUibcPollingThread.start();
+    }
+
+    private void applyUibcNegotiation(String phoneIp,
+            String cfg,
+            String enabledStr) {
+        String[] uibcCfg = parseUibcCfg(cfg);
+        String portStr = uibcCfg[0];
+        String category = uibcCfg[1];
+        String genericCaps = uibcCfg[2];
+        String hidcCaps = uibcCfg[3];
+        int port = 0;
+        if (!portStr.isEmpty()) {
+            try {
+                port = Integer.parseInt(portStr.trim());
+            } catch (NumberFormatException e) {
+                Log.w(TAG, "[UIBC] Invalid port value: " + portStr);
+            }
+        }
+
+        String normalizedCategory = category == null ? "" : category.trim();
+        String normalizedHidcCaps = hidcCaps == null ? "" : hidcCaps.trim();
+        String normalizedGenericCaps = genericCaps == null ? "" : genericCaps.trim();
+        String normalizedEnabledStr = enabledStr == null ? "" : enabledStr.trim();
+        boolean explicitHidc = normalizedCategory.contains(UIBC_CATEGORY_HIDC);
+        boolean enabled = "1".equals(normalizedEnabledStr) || "true".equalsIgnoreCase(normalizedEnabledStr);
+        // Compatibility fallback: Only switch to HIDC if the negotiated result is explicitly HIDC;
+        // otherwise, continue to use the old logic and go with GENERIC.
+        // For older devices without wfd_uibc_setting, as long as a port is provided,
+        // default to allowing GENERIC packet sending.
+        boolean effectiveEnabled = enabled;
+        if (!explicitHidc && port > 0 && normalizedEnabledStr.isEmpty()) {
+            effectiveEnabled = true;
+        }
+
+        boolean needReconnect = effectiveEnabled
+                && port > 0
+                && (port != mNegotiatedUibcPort
+                || !normalizedCategory.equals(mUibcCategory)
+                || !phoneIp.equals(mUibcPhoneIp)
+                || effectiveEnabled != mUibcSessionEnabled);
+
+        mUibcPhoneIp = phoneIp;
+        mNegotiatedUibcPort = port;
+        mUibcCategory = normalizedCategory;
+        mUibcHidcCaps = normalizedHidcCaps;
+        mUibcGenericCaps = normalizedGenericCaps;
+        mUibcSessionEnabled = effectiveEnabled;
+
+        Log.d(TAG, "[UIBC] session category=" + normalizedCategory
+                + " enabled=" + enabled
+                + " effectiveEnabled=" + effectiveEnabled
+                + " explicitHidc=" + explicitHidc
+                + " port=" + port
+                + " genericCaps=" + normalizedGenericCaps
+                + " hidcCaps=" + normalizedHidcCaps);
+
+        if (explicitHidc) {
+            if (normalizedHidcCaps.contains(UIBC_HIDC_MOUSE_USB)) {
+                UibcSocket.getInstance().configureHidcMouse(effectiveEnabled);
+            } else {
+                Log.d(TAG, "[UIBC] explicit HIDC negotiated but Mouse/USB not declared,"
+                        + "keep HIDC mode and stop Generic fallback");
+                UibcSocket.getInstance().configureHidcMouse(false);
+            }
+        } else {
+            UibcSocket.getInstance().configureGeneric(effectiveEnabled);
+        }
+        UibcSocket.getInstance().setUibcEnabled(explicitHidc
+                ? (effectiveEnabled && normalizedHidcCaps.contains(UIBC_HIDC_MOUSE_USB))
+                : effectiveEnabled);
+
+        if (!effectiveEnabled) {
+            Log.d(TAG, "[UIBC] applyUibcNegotiation return: session disabled by source/fallback");
+            resetHidcMouseState();
+            UibcSocket.getInstance().disconnect();
+            return;
+        }
+
+        if (needReconnect) {
+            onUibcPortReady(phoneIp, port);
+        } else {
+            Log.d(TAG, "[UIBC] applyUibcNegotiation no reconnect"
+                    + " enabled=" + enabled
+                    + " port=" + port
+                    + " phoneIp=" + phoneIp);
+        }
+    }
+
+    /**
+     * UIBC configuration is passed across layers via a single property, formatted as follows:
+     * <category>|<port>|<genericCaps>|<hidcCaps>
+     *
+     * For example:
+     * HIDC|42831|Keyboard,Mouse|Keyboard/USB,Mouse/USB
+     */
+    private String[] parseUibcCfg(String cfg) {
+        String[] parsed = new String[] { "", "", "", "" };
+        if (cfg == null || cfg.isEmpty()) {
+            return parsed;
+        }
+
+        String[] parts = cfg.split("\\|", -1);
+        if (parts.length > 0) {
+            parsed[1] = parts[0].trim();
+        }
+        if (parts.length > 1) {
+            parsed[0] = parts[1].trim();
+        }
+        if (parts.length > 2) {
+            parsed[2] = parts[2].trim();
+        }
+        if (parts.length > 3) {
+            parsed[3] = parts[3].trim();
+        }
+        return parsed;
+    }
+
+    private void clearUibcSessionProperties() {
+        try {
+            Log.d(TAG, "clear Uibc Session Properties");
+            Class<?> spClass = Class.forName("android.os.SystemProperties");
+            Method setMethod = spClass.getMethod("set", String.class, String.class);
+            setMethod.invoke(null, PROP_UIBC_CFG, "");
+            setMethod.invoke(null, PROP_UIBC_ENABLED, "0");
+        } catch (Exception e) {
+            Log.w(TAG, "[UIBC] clear session properties failed", e);
+        }
+        mNegotiatedUibcPort = 0;
+        mUibcCategory = "";
+        mUibcHidcCaps = "";
+        mUibcGenericCaps = "";
+        mUibcSessionEnabled = false;
+    }
+
+    private boolean isUibcEnabled() {
+        try {
+            return SystemProperties.getBoolean(PROP_UIBC_USER_SUPPORT, true);
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
+    private boolean isHidcMouseMode() {
+        return mUibcSessionEnabled
+                && isExplicitHidcNegotiated()
+                && mUibcHidcCaps.contains(UIBC_HIDC_MOUSE_USB);
+    }
+
+    private boolean isGenericUibcMode() {
+        return mUibcSessionEnabled
+                && !isExplicitHidcNegotiated();
+    }
+
+    private boolean isExplicitHidcNegotiated() {
+        return mUibcCategory != null && mUibcCategory.contains(UIBC_CATEGORY_HIDC);
+    }
+
+    private boolean isMouseSource(MotionEvent event) {
+        return event.isFromSource(InputDevice.SOURCE_MOUSE)
+                || event.isFromSource(InputDevice.SOURCE_TOUCHPAD);
+    }
+
+    private void resetHidcMouseState() {
+        mHasLastMousePosition = false;
+        mHidcMousePressed = false;
+    }
+
+    private int[] mapToVideoCoordinates(MotionEvent event) {
+        if (mSurfaceView == null) {
+            Log.d(TAG, "[UIBC] mapToVideoCoordinates return: mSurfaceView is null");
+            return null;
+        }
+
+        int viewW = mSurfaceView.getWidth();
+        int viewH = mSurfaceView.getHeight();
+
+        // Only when you get the real video parameters can you make reliable coordinate conversions
+        if (viewW <= 0 || viewH <= 0 || mVideoWidth <= 0 || mVideoHeight <= 0) {
+            Log.d(TAG, "[UIBC] mapToVideoCoordinates return: invalid size"
+                    + " view=" + viewW + "x" + viewH
+                    + " video=" + mVideoWidth + "x" + mVideoHeight);
+            return null;
+        }
+
+        float viewRatio = (float) viewW / viewH;
+        float videoRatio = (float) mVideoWidth / mVideoHeight;
+        float scale;
+        float padX = 0;
+        float padY = 0;
+
+        if (viewRatio > videoRatio) {
+            // Pillarboxing (black bars on left/right), scale by height
+            scale = (float) viewH / mVideoHeight;
+            padX = (viewW - mVideoWidth * scale) / 2f;
+        } else {
+            // Letterboxing (black bars on top/bottom), scale by width
+            scale = (float) viewW / mVideoWidth;
+            padY = (viewH - mVideoHeight * scale) / 2f;
+        }
+
+        // Remove padding offset, reverse the scaling, and map to the phone's actual video stream coordinate system
+        int mappedX = (int) ((event.getX() - padX) / scale);
+        int mappedY = (int) ((event.getY() - padY) / scale);
+        // Strictly prevent out-of-bounds, forcefully clamp it within the [0, width - 1] range
+        // to prevent out-of-bounds errors that cause crashes or disconnections during parsing on the phone side
+        mappedX = Math.max(0, Math.min(mappedX, mVideoWidth - 1));
+        mappedY = Math.max(0, Math.min(mappedY, mVideoHeight - 1));
+        return new int[] { mappedX, mappedY };
+    }
+
+    private int clampMouseDelta(int delta) {
+        return Math.max(-127, Math.min(127, delta));
+    }
+
+    private void sendHidcMouseDelta(int buttons, int dx, int dy) {
+        if (dx == 0 && dy == 0) {
+            UibcSocket.getInstance().sendHidcMouseRelative(buttons, 0, 0);
+            return;
+        }
+
+        int remainX = dx;
+        int remainY = dy;
+        while (remainX != 0 || remainY != 0) {
+            int stepX = clampMouseDelta(remainX);
+            int stepY = clampMouseDelta(remainY);
+            UibcSocket.getInstance().sendHidcMouseRelative(buttons, stepX, stepY);
+            remainX -= stepX;
+            remainY -= stepY;
+        }
+    }
+
+    private int roundRelativeAxis(float value) {
+        int rounded = Math.round(value);
+        if (rounded == 0 && value != 0f) {
+            return value > 0 ? 1 : -1;
+        }
+        return rounded;
+    }
+
+    private void updateHidcMouseAnchor(int mappedX, int mappedY) {
+        mLastMouseX = mappedX;
+        mLastMouseY = mappedY;
+        mHasLastMousePosition = true;
+    }
+
+    private void moveHidcMouseTo(int mappedX, int mappedY, int buttons) {
+        if (!mHasLastMousePosition) {
+            updateHidcMouseAnchor(mappedX, mappedY);
+            return;
+        }
+
+        int dx = mappedX - mLastMouseX;
+        int dy = mappedY - mLastMouseY;
+        if (dx != 0 || dy != 0) {
+            sendHidcMouseDelta(buttons, dx, dy);
+        }
+        mLastMouseX = mappedX;
+        mLastMouseY = mappedY;
+    }
+
+    /**
+     * The essence of HIDC Mouse/USB is a "relative displacement mouse".
+     * Prioritizes reading the original relative displacement carried in mouse events
+     * to prevent the coordinates from changing after the TV local mouse reaches the edge.
+     * Prevents the control points on the phone side from moving towards the edge.
+     * When the system does not provide a relative displacement axis, it falls back to the
+     * old "screen coordinate difference" algorithm.
+     */
+    private boolean moveHidcMouseByEvent(MotionEvent event, int buttons) {
+        float relativeX = event.getAxisValue(MotionEvent.AXIS_RELATIVE_X);
+        float relativeY = event.getAxisValue(MotionEvent.AXIS_RELATIVE_Y);
+        if (relativeX != 0f || relativeY != 0f) {
+            int dx = roundRelativeAxis(relativeX);
+            int dy = roundRelativeAxis(relativeY);
+            Log.d(TAG, "[UIBC] HIDC mouse use relative axis"
+                    + " dx=" + dx
+                    + " dy=" + dy
+                    + " buttons=" + buttons
+                    + " action=" + event.getActionMasked());
+            sendHidcMouseDelta(buttons, dx, dy);
+
+            int[] mapped = mapToVideoCoordinates(event);
+            if (mapped != null) {
+                updateHidcMouseAnchor(mapped[0], mapped[1]);
+            }
+            return true;
+        }
+
+        int[] mapped = mapToVideoCoordinates(event);
+        if (mapped == null) {
+            Log.d(TAG, "[UIBC] moveHidcMouseByEvent return: no relative axis and mapped is null"
+                    + " action=" + event.getActionMasked());
+            return false;
+        }
+
+        Log.d(TAG, "[UIBC] HIDC mouse fallback to mapped delta"
+                + " x=" + mapped[0]
+                + " y=" + mapped[1]
+                + " buttons=" + buttons
+                + " action=" + event.getActionMasked());
+        moveHidcMouseTo(mapped[0], mapped[1], buttons);
+        return true;
+    }
+
+    private boolean handleHidcMouseDispatchEvent(MotionEvent event) {
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN: {
+                int[] mapped = mapToVideoCoordinates(event);
+                if (mapped == null) {
+                    Log.d(TAG, "[UIBC] handleHidcMouseDispatchEvent return: down mapped is null");
+                    return false;
+                }
+                updateHidcMouseAnchor(mapped[0], mapped[1]);
+                UibcSocket.getInstance().sendHidcMouseButtons(true);
+                mHidcMousePressed = true;
+                return true;
+            }
+            case MotionEvent.ACTION_MOVE:
+                return moveHidcMouseByEvent(event, mHidcMousePressed ? 1 : 0);
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                moveHidcMouseByEvent(event, mHidcMousePressed ? 1 : 0);
+                UibcSocket.getInstance().sendHidcMouseButtons(false);
+                mHidcMousePressed = false;
+                return true;
+            default:
+                Log.d(TAG, "[UIBC] handleHidcMouseDispatchEvent return: unsupported action="
+                        + event.getActionMasked());
+                return false;
+        }
+    }
+
+    private boolean handleHidcMouseGenericMotion(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_HOVER_ENTER) {
+            int[] mapped = mapToVideoCoordinates(event);
+            if (mapped != null) {
+                updateHidcMouseAnchor(mapped[0], mapped[1]);
+            }
+            return true;
+        }
+
+        if (action == MotionEvent.ACTION_HOVER_MOVE || action == MotionEvent.ACTION_MOVE) {
+            return moveHidcMouseByEvent(event, mHidcMousePressed ? 1 : 0);
+        }
+
+        Log.d(TAG, "[UIBC] handleHidcMouseGenericMotion fallback action=" + action);
+        return action == MotionEvent.ACTION_SCROLL;
+    }
+
     private class SurfaceCallback implements SurfaceHolder.Callback {
         @Override
         public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
@@ -486,5 +922,58 @@ public class SinkActivity extends Activity {
             if (mMiracastRunning)
                 stopMiracast(true);
         }
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        if (mMiracastRunning && isHidcMouseMode() && isMouseSource(event)) {
+            if (handleHidcMouseDispatchEvent(event)) {
+                return true;
+            }
+            Log.d(TAG, "[UIBC] dispatchTouchEvent HIDC mouse path not consumed"
+                    + " action=" + event.getActionMasked());
+        }
+
+        if (mMiracastRunning && isGenericUibcMode()) {
+            int action = event.getActionMasked();
+
+            // Map Android MotionEvent action to WFD Generic Input Type ID (Table 15)
+            int typeId = -1;
+            if (action == MotionEvent.ACTION_DOWN) {
+                typeId = UibcSocket.TYPE_TOUCH_DOWN;
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                typeId = UibcSocket.TYPE_TOUCH_UP;
+            } else if (action == MotionEvent.ACTION_MOVE) {
+                typeId = UibcSocket.TYPE_TOUCH_MOVE;
+            }
+
+            if (typeId != -1) {
+                // GENERIC behaves consistently with old logic:
+                // first perform video coordinate mapping, then send touch event
+                int[] mapped = mapToVideoCoordinates(event);
+                if (mapped != null) {
+                    UibcSocket.getInstance().sendTouch(typeId, mapped[0], mapped[1]);
+                } else {
+                    Log.d(TAG, "[UIBC] dispatchTouchEvent Generic path skipped: mapped is null"
+                            + " action=" + action);
+                }
+            } else {
+                Log.d(TAG, "[UIBC] dispatchTouchEvent Generic path skipped: unsupported action="
+                        + action);
+            }
+        }
+        return super.dispatchTouchEvent(event);
+    }
+
+    @Override
+    public boolean onGenericMotionEvent(MotionEvent event) {
+        if (mMiracastRunning && isHidcMouseMode() && isMouseSource(event)) {
+            if (handleHidcMouseGenericMotion(event)) {
+                return true;
+            }
+            Log.d(TAG, "[UIBC] onGenericMotionEvent HIDC mouse path not consumed"
+                    + " action=" + event.getActionMasked());
+        }
+        return super.onGenericMotionEvent(event);
     }
 }
