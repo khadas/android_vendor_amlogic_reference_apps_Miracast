@@ -204,7 +204,11 @@ public class SinkActivity extends Activity {
                         certBtnState = 0;
                         unregisterReceiver(mReceiver);
                         stopMiracast(true);
-                        mWakeLock.release();
+                        if (mWakeLock != null && mWakeLock.isHeld()) {
+                            Log.d(TAG, "release mWakeLock");
+                            mWakeLock.release();
+                        }
+
                         quitLoop();
                         break;
                 }
